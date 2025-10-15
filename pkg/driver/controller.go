@@ -337,9 +337,11 @@ func (cs *controller) CreateVolume(
 
 	var vol *lvmapi.LVMVolume
 	if contentSource != nil && contentSource.GetSnapshot() != nil {
-		return nil, status.Error(codes.Unimplemented, "")
+		// Create volume from snapshot
+		vol, err = cs.createVolumeFromSnapshot(ctx, req, params, contentSource.GetSnapshot())
 	} else if contentSource != nil && contentSource.GetVolume() != nil {
-		return nil, status.Error(codes.Unimplemented, "")
+		// Create volume from existing volume
+		vol, err = cs.createVolumeFromVolume(ctx, req, params, contentSource.GetVolume())
 	} else {
 		// mark volume for leak protection if pvc gets deleted
 		// before the creation of pv.
@@ -937,6 +939,7 @@ func newControllerCapabilities() []*csi.ControllerServiceCapability {
 		csi.ControllerServiceCapability_RPC_CREATE_DELETE_VOLUME,
 		csi.ControllerServiceCapability_RPC_EXPAND_VOLUME,
 		csi.ControllerServiceCapability_RPC_CREATE_DELETE_SNAPSHOT,
+		csi.ControllerServiceCapability_RPC_CLONE_VOLUME,
 		csi.ControllerServiceCapability_RPC_GET_CAPACITY,
 	} {
 		capabilities = append(capabilities, fromType(cap))
@@ -1081,4 +1084,78 @@ func LabelIndexFunc(label string) cache.IndexFunc {
 		}
 		return vs, nil
 	}
+}
+
+// createVolumeFromSnapshot creates a new volume from an existing snapshot
+func (cs *controller) createVolumeFromSnapshot(
+	ctx context.Context,
+	req *csi.CreateVolumeRequest,
+	params *VolumeParams,
+	snapSource *csi.VolumeContentSource_SnapshotSource,
+) (*lvmapi.LVMVolume, error) {
+	volName := strings.ToLower(req.GetName())
+	capacity := strconv.FormatInt(getRoundedCapacity(
+		req.GetCapacityRange().RequiredBytes), 10)
+
+	// Parse snapshot ID to get source volume and snapshot name
+	snapID := snapSource.GetSnapshotId()
+	parts := strings.Split(snapID, "@")
+	if len(parts) != 2 {
+		return nil, status.Errorf(codes.InvalidArgument,
+			"invalid snapshot ID format: %s", snapID)
+	}
+	sourceVolumeID := parts[0]
+	snapName := parts[1]
+
+	// Get the source volume to inherit properties
+	sourceVol, err := lvm.GetLVMVolume(sourceVolumeID)
+	if err != nil {
+		return nil, status.Errorf(codes.NotFound,
+			"source volume %s not found: %v", sourceVolumeID, err)
+	}
+
+	// Get the snapshot
+	snap, err := lvm.GetLVMSnapshot(snapName)
+	if err != nil {
+		return nil, status.Errorf(codes.NotFound,
+			"snapshot %s not found: %v", snapName, err)
+	}
+
+	// Verify snapshot is ready
+	if snap.Status.State != lvm.LVMStatusReady {
+		return nil, status.Errorf(codes.FailedPrecondition,
+			"snapshot %s is not ready", snapName)
+	}
+
+	// Create volume object with inherited properties
+	volObj, err := volbuilder.NewBuilder().
+		WithName(volName).
+		WithCapacity(capacity).
+		WithVgPattern(sourceVol.Spec.VgPattern).
+		WithOwnerNode(sourceVol.Spec.OwnerNodeID).
+		WithVolumeStatus(lvm.LVMStatusPending).
+		WithShared(sourceVol.Spec.Shared).
+		WithThinProvision(sourceVol.Spec.ThinProvision).
+		WithVolGroup(sourceVol.Spec.VolGroup).
+		Build()
+
+	if err != nil {
+		return nil, status.Errorf(codes.Internal,
+			"failed to build volume object: %v", err)
+	}
+
+	// Add snapshot source information as labels
+	if volObj.Labels == nil {
+		volObj.Labels = make(map[string]string)
+	}
+	volObj.Labels[lvm.LVMSnapKey] = snapName
+	volObj.Labels[lvm.LVMSourceVolKey] = sourceVolumeID
+
+	// Provision the volume from snapshot
+	if err := lvm.ProvisionVolumeFromSnapshot(volObj, snap); err != nil {
+		return nil, status.Errorf(codes.Internal,
+			"failed to provision volume from snapshot: %v", err)
+	}
+
+	return volObj, nil
 }

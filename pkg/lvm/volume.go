@@ -58,6 +58,8 @@ const (
 	OpenEBSCasTypeKey string = "openebs.io/cas-type"
 	// LVMCasTypeName for the name of the cas-type
 	LVMCasTypeName string = "localpv-lvm"
+	LVMSnapKey      = "openebs.io/snapshot"
+	LVMSourceVolKey = "openebs.io/source-volume"
 )
 
 var (
@@ -306,4 +308,24 @@ func RemoveSnapFinalizer(snap *apis.LVMSnapshot) error {
 
 	_, err := snapbuilder.NewKubeclient().WithNamespace(LvmNamespace).Update(snap)
 	return err
+}
+
+// ProvisionVolumeFromSnapshot creates a LVMVolume CR and provisions it from snapshot
+func ProvisionVolumeFromSnapshot(vol *apis.LVMVolume, snap *apis.LVMSnapshot) error {
+	_, err := volbuilder.NewKubeclient().WithNamespace(LvmNamespace).Create(vol)
+	if err != nil {
+		return err
+	}
+	klog.Infof("provisioned volume %s from snapshot %s", vol.Name, snap.Name)
+	return nil
+}
+
+// ProvisionVolumeFromVolume creates a LVMVolume CR and provisions it from existing volume
+func ProvisionVolumeFromVolume(vol *apis.LVMVolume, sourceVol *apis.LVMVolume) error {
+	_, err := volbuilder.NewKubeclient().WithNamespace(LvmNamespace).Create(vol)
+	if err != nil {
+		return err
+	}
+	klog.Infof("provisioned volume %s from volume %s", vol.Name, sourceVol.Name)
+	return nil
 }

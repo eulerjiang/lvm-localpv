@@ -250,6 +250,87 @@ func buildLVMCreateArgs(vol *apis.LVMVolume) []string {
 	return LVMVolArg
 }
 
+// buildLVMCloneFromSnapshotArgs builds the command arguments for creating a volume from snapshot
+func buildLVMCloneFromSnapshotArgs(vol *apis.LVMVolume, snap *apis.LVMSnapshot) []string {
+	var LVMVolArg []string
+
+	// snapPath := DevPath + snap.Spec.VolGroup + "/" + getLVMSnapName(snap.Name)
+	size := vol.Spec.Capacity + "b"
+
+	LVMVolArg = append(LVMVolArg,
+		"--name", vol.Name,
+		"--size", size,
+		snap.Spec.VolGroup,
+	)
+
+	// For thin provisioning
+	if vol.Spec.ThinProvision == YES {
+		LVMVolArg = append(LVMVolArg, "--thin", "--virtualsize", size)
+	}
+
+	return LVMVolArg
+}
+
+// CreateVolumeFromSnapshot creates a new LVM volume from an existing snapshot
+func CreateVolumeFromSnapshot(vol *apis.LVMVolume, snap *apis.LVMSnapshot) error {
+	volume := vol.Spec.VolGroup + "/" + vol.Name
+	snapPath := DevPath + snap.Spec.VolGroup + "/" + getLVMSnapName(snap.Name)
+
+	// First create the volume
+	args := buildLVMCloneFromSnapshotArgs(vol, snap)
+	out, _, err := RunCommandSplit(LVCreate, args...)
+	if err != nil {
+		klog.Errorf("lvm: could not create volume %s from snapshot %s, cmd %v error: %s",
+			volume, snap.Name, args, string(out))
+		return err
+	}
+
+	// Copy data from snapshot to new volume
+	volPath := DevPath + vol.Spec.VolGroup + "/" + vol.Name
+	copyCmd := []string{"dd", "if=" + snapPath, "of=" + volPath, "bs=4M"}
+	out, _, err = RunCommandSplit("dd", copyCmd[1:]...)
+	if err != nil {
+		klog.Errorf("lvm: could not copy data from snapshot %s to volume %s, error: %s",
+			snapPath, volPath, string(out))
+		// Clean up the created volume
+		DestroyVolume(vol)
+		return err
+	}
+
+	klog.Infof("created volume %s from snapshot %s", volume, snap.Name)
+	return nil
+}
+
+// CreateVolumeFromVolume creates a new LVM volume from an existing volume
+func CreateVolumeFromVolume(vol *apis.LVMVolume, sourceVol *apis.LVMVolume) error {
+	volume := vol.Spec.VolGroup + "/" + vol.Name
+	sourcePath := DevPath + sourceVol.Spec.VolGroup + "/" + sourceVol.Name
+
+	// First create the volume
+	args := buildLVMCreateArgs(vol)
+	out, _, err := RunCommandSplit(LVCreate, args...)
+	if err != nil {
+		klog.Errorf("lvm: could not create volume %s from volume %s, cmd %v error: %s",
+			volume, sourceVol.Name, args, string(out))
+		return err
+	}
+
+	// Copy data from source volume to new volume
+	volPath := DevPath + vol.Spec.VolGroup + "/" + vol.Name
+	copyCmd := []string{"dd", "if=" + sourcePath, "of=" + volPath, "bs=4M"}
+	out, _, err = RunCommandSplit("dd", copyCmd[1:]...)
+	if err != nil {
+		klog.Errorf("lvm: could not copy data from volume %s to volume %s, error: %s",
+			sourcePath, volPath, string(out))
+		// Clean up the created volume
+		DestroyVolume(vol)
+		return err
+	}
+
+	klog.Infof("created volume %s from volume %s", volume, sourceVol.Name)
+	return nil
+}
+
 // builldLVMDestroyArgs returns lvmremove command for the volume
 func buildLVMDestroyArgs(vol *apis.LVMVolume) []string {
 	var LVMVolArg []string
