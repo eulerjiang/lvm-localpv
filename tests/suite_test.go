@@ -67,7 +67,7 @@ var (
 
 	nodeDaemonSet        = "openebs-lvm-node"
 	controllerDeployment = "openebs-lvm-controller"
-	vgPattern 			 = "lvmvg1.*"
+	vgPattern            = "lvmvg1.*"
 
 	nsObj             *corev1.Namespace
 	scObj             *storagev1.StorageClass

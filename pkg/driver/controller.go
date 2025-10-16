@@ -1159,3 +1159,61 @@ func (cs *controller) createVolumeFromSnapshot(
 
 	return volObj, nil
 }
+
+// createVolumeFromVolume creates a new volume from an existing volume
+func (cs *controller) createVolumeFromVolume(
+	ctx context.Context,
+	req *csi.CreateVolumeRequest,
+	params *VolumeParams,
+	volSource *csi.VolumeContentSource_VolumeSource,
+) (*lvmapi.LVMVolume, error) {
+	volName := strings.ToLower(req.GetName())
+	capacity := strconv.FormatInt(getRoundedCapacity(
+		req.GetCapacityRange().RequiredBytes), 10)
+
+	sourceVolumeID := volSource.GetVolumeId()
+
+	// Get the source volume
+	sourceVol, err := lvm.GetLVMVolume(sourceVolumeID)
+	if err != nil {
+		return nil, status.Errorf(codes.NotFound,
+			"source volume %s not found: %v", sourceVolumeID, err)
+	}
+
+	// Verify source volume is ready
+	if sourceVol.Status.State != lvm.LVMStatusReady {
+		return nil, status.Errorf(codes.FailedPrecondition,
+			"source volume %s is not ready", sourceVolumeID)
+	}
+
+	// Create volume object with inherited properties
+	volObj, err := volbuilder.NewBuilder().
+		WithName(volName).
+		WithCapacity(capacity).
+		WithVgPattern(sourceVol.Spec.VgPattern).
+		WithOwnerNode(sourceVol.Spec.OwnerNodeID).
+		WithVolumeStatus(lvm.LVMStatusPending).
+		WithShared(sourceVol.Spec.Shared).
+		WithThinProvision(sourceVol.Spec.ThinProvision).
+		WithVolGroup(sourceVol.Spec.VolGroup).
+		Build()
+
+	if err != nil {
+		return nil, status.Errorf(codes.Internal,
+			"failed to build volume object: %v", err)
+	}
+
+	// Add source volume information as labels
+	if volObj.Labels == nil {
+		volObj.Labels = make(map[string]string)
+	}
+	volObj.Labels[lvm.LVMSourceVolKey] = sourceVolumeID
+
+	// Provision the volume from source volume
+	if err := lvm.ProvisionVolumeFromVolume(volObj, sourceVol); err != nil {
+		return nil, status.Errorf(codes.Internal,
+			"failed to provision volume from volume: %v", err)
+	}
+
+	return volObj, nil
+}
